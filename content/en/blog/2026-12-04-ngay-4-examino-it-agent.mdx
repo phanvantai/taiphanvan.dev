@@ -70,13 +70,15 @@ Playing the customer, I messaged the test group from my main account:
 ```text
 23:20:46  me:   removing a student from the class but attendance still counts them
 23:20:51  me:   check this for me @Examino Platform
-23:23:36  bot:  We've noted the issue where a student removed from the class
-                is still counted in attendance, and we'll look into it and
-                get back to you as soon as possible. Could you send us a
-                screenshot of the attendance screen so we can verify?
+23:23:36  bot:  We have recorded your report about a student being removed
+                from the class while the system still counts them in
+                attendance. We will check the attendance logic for removed
+                students and get back to you as soon as possible. Please
+                send us the class name, the student's name, and a screenshot
+                of the steps you took so we can verify precisely.
 ```
 
-Two messages were merged into one request, answered exactly once, with a total wait of 2 minutes 50 seconds. The first reply was still wordy (its first draft was nearly twice as long) — I had the rules rewritten: at most 1–2 short sentences, asking for at most one key missing detail. The reply above is after the rule fix.
+Two messages were merged into one request, answered exactly once, with a total wait of 2 minutes 50 seconds. But that first reply was far too wordy — I had the drafting rules tightened: at most 1–2 short sentences, asking for at most one key missing detail. Replies after that got visibly shorter, like the one at 23:47: *"We've noted your question about a mobile app for staff, and will check and get back to you as soon as possible."*
 
 Another case surfaced in the same test session: when I sent follow-up details for the earlier request (class name, specifics), the bot stayed silent — because that request was already marked "answered". From a support standpoint, a customer sending more information and hearing nothing back is bad. The rule was patched on the spot: a follow-up to an acknowledged request gets exactly one short confirmation.
 

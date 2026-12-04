@@ -70,13 +70,16 @@ Mình đóng vai khách hàng, nhắn vào group test bằng tài khoản chính
 ```text
 23:20:46  mình:  bỏ học sinh khỏi lớp nhưng vẫn tính điểm danh
 23:20:51  mình:  check cho t @Examino Platform
-23:23:36  bot:   Bên em đã ghi nhận lỗi bỏ học sinh khỏi lớp mà vẫn
-                 tính điểm danh, sẽ kiểm tra lại và phản hồi sớm
-                 nhất ạ. Anh gửi giúp em ảnh màn hình điểm danh
-                 để đối chiếu nhé.
+23:23:36  bot:   Dạ bên em đã ghi nhận yêu cầu về trường hợp bỏ học
+                 sinh khỏi lớp nhưng hệ thống vẫn tính điểm danh ạ.
+                 Bên em sẽ kiểm tra lại logic điểm danh sau khi học
+                 sinh bị xóa khỏi lớp và phản hồi lại anh sớm nhất
+                 có thể. Anh cho bên em xin thêm tên lớp, tên học
+                 sinh và ảnh chụp màn hình các bước đã thực hiện
+                 để bên em đối chiếu chính xác hơn nhé ạ.
 ```
 
-Hai tin được gom thành một yêu cầu, trả lời đúng một lần, tổng thời gian chờ 2 phút 50 giây. Câu trả lời đầu tiên còn dài dòng (bản nháp đầu của nó dài gần gấp đôi) — mình yêu cầu viết lại theo luật: tối đa 1–2 câu ngắn, hỏi thêm đúng một ý quan trọng nhất. Bản ở trên là sau khi đã sửa luật.
+Hai tin được gom thành một yêu cầu, trả lời đúng một lần, tổng thời gian chờ 2 phút 50 giây. Nhưng câu trả lời đầu tiên này dài dòng quá — mình yêu cầu sửa luật soạn bài: tối đa 1–2 câu ngắn, hỏi thêm đúng một ý quan trọng nhất. Các câu trả lời sau đó ngắn hẳn, như câu lúc 23:47: *"Bên em đã ghi nhận câu hỏi về app mobile cho nhân viên, sẽ kiểm tra lại và phản hồi sớm nhất ạ."*
 
 Một trường hợp nữa lộ ra ngay trong buổi test: mình nhắn tiếp thông tin bổ sung cho yêu cầu cũ (tên lớp, chi tiết vụ việc) thì bot im lặng — vì yêu cầu đó đã được đánh dấu "đã trả lời". Về mặt hỗ trợ khách hàng, người ta gửi thêm thông tin mà mình không xác nhận gì là dở. Luật được vá ngay: tin bổ sung cho yêu cầu đã tiếp nhận thì xác nhận ngắn gọn đúng một lần.
 
