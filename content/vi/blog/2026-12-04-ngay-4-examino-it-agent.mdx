@@ -1,0 +1,89 @@
+---
+title: "Ngày 4: Tạm rời lý thuyết — dựng một bộ phận IT thật cho Examino"
+description: "Sau ba ngày lý thuyết LLM, hôm nay mình dừng lại để dựng một thứ chạy thật: một bot Zalo đóng vai bộ phận IT cho Examino, nghe yêu cầu hỗ trợ từ các trung tâm, ghi nhận và trả lời — chạy trên chiếc mini PC ở nhà."
+date: "2026-12-04"
+tags: ["ai-engineer", "learning-in-public", "examino", "agents"]
+published: true
+featured: false
+---
+
+Ba ngày đầu của hành trình này toàn lý thuyết: token, chọn model, streaming. Kiến thức thì có, nhưng project thực hành lúc đó — một trợ lý tóm tắt tài liệu — thú thật là không kéo mình đi được. Nó quá chung chung, làm xong cũng không ai dùng.
+
+Nên mình đổi hướng: project duy nhất từ đây là một service đóng vai **bộ phận IT cho Examino** — nền tảng vận hành trung tâm ngoại ngữ của mình. Các trung tâm dùng Examino hằng ngày vẫn gửi yêu cầu hỗ trợ qua group Zalo: báo lỗi, hỏi cách dùng, xin thêm chức năng. Mục tiêu dài hạn là một "nhân viên IT" tự nghe các yêu cầu đó, phân tích, rồi hoặc trả lời luôn, hoặc báo lại cho mình quyết định. Tối nay là buổi dựng phần khung đầu tiên — và nó chạy thật.
+
+## Con đường vào chiếc mini PC
+
+Service sẽ sống trên mini PC ở nhà, cạnh repo Examino có sẵn. Mình kết nối tới nó qua Tailscale, SSH vào user thường. Nghe đơn giản, nhưng ngay bước đầu đã có một bài học: Tailscale SSH có chế độ kiểm tra định kỳ — thỉnh thoảng nó bắt người dùng bấm một link xác thực lại thì mới cho vào tiếp. Một lần bấm thì cho qua cả một cửa sổ thời gian (mặc định khoảng 12 tiếng), nhưng một hệ thống muốn tự chạy 24/7 mà phụ thuộc vào cái bấm đó thì phải tính trước. Ghi lại, để sau này xử lý.
+
+## Bot Zalo: thư viện không chính thức và tài khoản phụ
+
+Zalo không có API chính thức cho tài khoản cá nhân nghe tin nhắn group. Muốn làm thì phải dùng thư viện không chính thức — mình chọn `zca-js`, thư viện giả lập Zalo Web: đăng nhập bằng QR, nghe sự kiện tin nhắn, gửi tin kèm trích dẫn. Rủi ro của đường này là tài khoản có thể bị khoá, nên bot chạy bằng một tài khoản phụ riêng, hiển thị tên "Examino Platform" — có chuyện gì cũng không ảnh hưởng tài khoản chính.
+
+Đăng nhập lần đầu bằng cách quét QR, sau đó lưu phiên đăng nhập ngay trên máy để service tự vào lại mỗi lần khởi động. Phần nghe tin nhắn, rút gọn lại, trông như thế này:
+
+```js
+api.listener.on("message", (message) => {
+  if (message.isSelf) return;                    // bỏ qua tin của chính bot
+  if (message.type !== ThreadType.Group) return; // chỉ xử lý tin trong group
+  // ... kiểm tra group có nằm trong danh sách cho phép không,
+  // rồi ghi một dòng JSON vào messages.jsonl kèm dữ liệu gốc của tin nhắn
+});
+api.listener.start();
+```
+
+Mỗi tin nhắn trong group được chỉ định đều được ghi lại: giờ, người gửi, nội dung, và cả dữ liệu gốc — để về sau trả lời còn trích dẫn đúng tin đó được.
+
+## Bản đầu: trả lời bằng từ khóa, và vì sao nó ngây thơ
+
+Bản đầu tiên, bot tự quyết định trả lời hay không bằng cách so nội dung với một danh sách từ khóa: "lỗi", "không đăng nhập được", "thêm chức năng", "tại sao"... Khớp thì trả lời "đã nhận thông tin", không khớp thì im lặng ghi log.
+
+Chạy được ngay, nhưng nhìn kỹ là thấy nó ngây thơ:
+
+- *"hôm nay kiểm tra lại thì không lỗi gì nữa đâu"* — vẫn bị bắt vì chứa chữ "lỗi", dù chẳng phải yêu cầu gì.
+- *"em muốn xem lại điểm của lớp tối qua"* — không dính từ khóa nào nên bị bỏ qua, dù đây là một yêu cầu thật.
+
+Danh sách từ khóa không bao giờ đuổi kịp cách người ta diễn đạt. Đoạn này cần một cái đầu đọc hiểu được ý định — và đó là chỗ mình quyết định thử một kiến trúc khác.
+
+## Đảo kiến trúc: bot làm tai và miệng, AI làm bộ não
+
+Thay vì cắm API key của một model vào trong bot (đoạn tích hợp AI "chuẩn bài"), mình để **chính trợ lý AI đang học cùng mình đóng vai bộ não**, ít nhất trong giai đoạn thử nghiệm. Bot trên mini PC chỉ còn hai việc: nghe và gửi thay. Ở giữa là một hàng đợi bằng file:
+
+```text
+tin nhắn vào group
+  -> bot ghi vào messages.jsonl
+  -> AI định kỳ đọc tin mới + ngữ cảnh hội thoại trước đó,
+     xét tin nào thật sự cần phản hồi, soạn câu trả lời,
+     ghi vào outbox.jsonl
+  -> bot canh outbox, gửi câu trả lời kèm trích dẫn tin gốc
+```
+
+Cách chia này có một cái hay: "bộ não" trở thành một linh kiện thay được. Hôm nay là trợ lý AI của mình; mai này muốn đóng hộp bằng API key cho nó tự chạy 24/7 thì chỉ thay đúng một linh kiện, bot và hàng đợi giữ nguyên.
+
+Nhịp đọc tin mới cũng là một bài toán thiết kế. Ban đầu mình để một job chạy mỗi 10 phút, rồi hạ xuống 5, rồi 3 phút để test. Nhưng agent cứ 3 phút lại dậy kiểm tra dù phần lớn thời gian chẳng có tin nào — rất phí. Cuối cùng chuyển sang cơ chế hook: một script rất nhẹ cứ 3 phút liếc qua log một cái (chỉ so hai con số: tổng số tin và số tin đã xử lý), **chỉ khi có tin mới nó mới đánh thức AI dậy làm việc**. Đúng bài toán event-driven, và script thì rẻ hơn agent rất nhiều.
+
+Độ trễ vài phút ở đây không phải lỗi — nó là chủ đích: chờ người ta nhắn hết ý, gom cả đoạn hội thoại lại rồi mới chốt câu trả lời, thay vì gật đầu máy móc từng tin một.
+
+## Chạy thật tối nay
+
+Mình đóng vai khách hàng, nhắn vào group test bằng tài khoản chính:
+
+```text
+23:20:46  mình:  bỏ học sinh khỏi lớp nhưng vẫn tính điểm danh
+23:20:51  mình:  check cho t @Examino Platform
+23:23:36  bot:   Bên em đã ghi nhận lỗi bỏ học sinh khỏi lớp mà vẫn
+                 tính điểm danh, sẽ kiểm tra lại và phản hồi sớm
+                 nhất ạ. Anh gửi giúp em ảnh màn hình điểm danh
+                 để đối chiếu nhé.
+```
+
+Hai tin được gom thành một yêu cầu, trả lời đúng một lần, tổng thời gian chờ 2 phút 50 giây. Câu trả lời đầu tiên còn dài dòng (bản nháp đầu của nó dài gần gấp đôi) — mình yêu cầu viết lại theo luật: tối đa 1–2 câu ngắn, hỏi thêm đúng một ý quan trọng nhất. Bản ở trên là sau khi đã sửa luật.
+
+Một trường hợp nữa lộ ra ngay trong buổi test: mình nhắn tiếp thông tin bổ sung cho yêu cầu cũ (tên lớp, chi tiết vụ việc) thì bot im lặng — vì yêu cầu đó đã được đánh dấu "đã trả lời". Về mặt hỗ trợ khách hàng, người ta gửi thêm thông tin mà mình không xác nhận gì là dở. Luật được vá ngay: tin bổ sung cho yêu cầu đã tiếp nhận thì xác nhận ngắn gọn đúng một lần.
+
+Và một khoảnh khắc mình khá ưng: khi mình hỏi *"app mobile có chưa? nhân viên có dùng đc không?"*, bot **không bịa câu trả lời**. Nó chỉ tiếp nhận và nói sẽ kiểm tra — vì nó (và cả mình, trong vai bộ não lúc đó) không chắc chắn về thông tin sản phẩm. Không biết thì nói sẽ kiểm tra, thay vì trả lời bừa cho có — nguyên tắc này mình ghi thẳng vào luật chạy của hệ thống.
+
+## Tạm kết
+
+Hệ thống hiện tại mới làm được việc nghe, ghi nhận và tiếp nhận yêu cầu một cách có suy xét. Chưa phân tích repo, chưa tự xử lý, chưa trả lời được câu hỏi chuyên môn — đó là các chặng sau, và chặng nào cũng sẽ gắn vào đúng cái khung đang chạy thật này.
+
+Ba ngày lý thuyết dạy mình cách một model hoạt động. Một buổi tối dựng đồ thật dạy mình cách một hệ thống sống: nó bị chặn bởi xác thực hai lớp, bởi thư viện không chính thức, bởi câu chữ dài dòng, bởi những trường hợp biên chỉ lộ ra khi có người nhắn thật. Hai thứ đó cần nhau — nhưng thú thật, tối nay là buổi học đầu tiên mình thấy tiếc khi phải dừng.
