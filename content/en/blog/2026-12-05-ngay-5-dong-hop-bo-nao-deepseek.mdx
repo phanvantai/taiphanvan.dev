@@ -1,0 +1,91 @@
+---
+title: "Day 5: Boxing the Brain with DeepSeek Flash"
+description: "Today the Examino IT department stops borrowing my AI assistant's brain: I plug DeepSeek Flash in as the intake tier — classify requests, greet first, process later — and run it live on the support group."
+date: "2026-12-05"
+tags: ["ai-engineer", "learning-in-public", "examino", "agents"]
+published: true
+featured: false
+---
+
+By the end of yesterday, my IT department worked — but its brain was borrowed: the AI assistant learning alongside me woke up every few minutes to read the log, judge each message and draft replies. Fine for a test, but a system that depends on whether my assistant happens to be awake is not a system. Today I boxed that brain with a real API key.
+
+## Picking the intake model: cheap is fine, expensive is for later
+
+The morning started with a round of price research. Meta has an odd offer: their Muse Spark model sells at two prices — the standard tier at $1.25/$4.25 per million input/output tokens, and a "Contributor" tier at just $0.10/$0.20, more than ten times cheaper, on the condition that they may use the very data you send to train future models. Tempting, but the cheap tier's terms forbid sending personal or confidential content — and customer support messages are exactly that kind of data. No discount is worth that trade here.
+
+DeepSeek's Flash line sits at $0.30/$1.20 at peak hours, half that off-peak. I settled on a two-tier architecture, the main design decision of the day:
+
+- **Tier 1 — DeepSeek Flash:** intake and routing. Classify each request (bug / how-to / feature request), draft the acknowledgement, decide where it goes next. Light work, high volume, must be cheap and fast.
+- **Tier 2 — Claude Code:** only when a request has to touch the Examino repo — hunt a bug in the code, propose a fix. Heavy work, rare, and still read-only plus proposal under my approval.
+
+## Plugging in the API: two stumbles in the first requests
+
+Once DeepSeek was connected, the first check request held a small surprise: my key sees exactly two models — `deepseek-flash` and `deepseek-v4-pro`. No `deepseek-chat`, despite what most guides on the internet still say. An old lesson learned again: list the real models from the API before trusting any tutorial.
+
+The second stumble was more interesting. I called `deepseek-flash` to classify a sample bug report, capped output at 400 tokens — and got back an **empty string**, while the API reported all 400 tokens used. The usage block explained it:
+
+```json
+{
+  "completion_tokens": 400,
+  "completion_tokens_details": { "reasoning_tokens": 400 }
+}
+```
+
+It turns out `deepseek-flash` is a reasoning model: it "thinks" before answering, and the thinking counts as output tokens. All 400 tokens went into thought; nothing was left to speak. Raising the budget to 2000 fixed it: 370 output tokens, 258 of them reasoning, the rest a clean JSON decision — right type, right urgency, an acknowledgement in the right voice. If you use a reasoning model for chores, you pay for its silent thinking too.
+
+## The boxed brain: one script, one log, one queue
+
+The classification script (Python, running on my side because the API key lives in a secure vault) does exactly three things: read new lines from the bot's `messages.jsonl` over SSH, package them with recent conversation context and the replies the bot already sent, then call DeepSeek in JSON mode with a written rulebook. Its core:
+
+```python
+payload = {
+    "model": "deepseek-flash",
+    "messages": [
+        {"role": "system", "content": SYSTEM_PROMPT},   # classification + drafting rules
+        {"role": "user", "content": user},              # context + new messages
+    ],
+    "temperature": 0.2,
+    "max_tokens": 3000,                                 # leave room for reasoning
+    "response_format": {"type": "json_object"},
+}
+# ... send the request ...
+text = result["choices"][0]["message"]["content"]
+parsed = json.loads(text)
+if isinstance(parsed, str):      # the model sometimes wraps JSON in a string
+    parsed = json.loads(parsed)  # -> unwrap twice
+```
+
+A dry run over last night's four real messages grouped them correctly into two requests. But before that result, the first version confidently decided: *"all new messages are empty, no request can be identified."* Not the model's fault — I had misread my own log's schema: message text lives in a `content` field, not `text`, and the message id is nested inside `rawData`. The model received an empty prompt and... invented a very plausible explanation for the emptiness. One more lesson filed away: bad input doesn't make a model complain, it makes it fill the gap with whatever sounds best. Check your inputs before blaming the model.
+
+This morning I also put the whole service on public GitHub: [github.com/phanvantai/examino-it-agent](https://github.com/phanvantai/examino-it-agent) — learning in public means the code is public too, with credentials and customer data fenced off by `.gitignore` from the start.
+
+## Fixing the flow the way a real support desk works: greet first, process later
+
+With it running, I looked at the flow again and found a spot that didn't feel like customer support: in the old design the brain classified and drafted the full reply in the same step — some requests got a long answer instantly, others (follow-up details for an already-acknowledged request) got silence. Sending a request into a void, not knowing whether it arrived, is the worst support experience there is.
+
+So I split the flow into two stages and wrote it down as a hard rule:
+
+1. **Stage 1 — reply immediately:** every genuine request first gets an acknowledgement: restate the exact issue the customer just described, and "we'll check and get back to you." No expert answers, no follow-up questions at this step. Only social messages like "ok thanks" may stay silent.
+2. **Stage 2 — process underneath:** classify, grade urgency, and branch — bugs and feature requests go into an escalation queue waiting for the Claude Code tier, how-to questions wait for a document lookup to answer properly.
+
+## Live run: two minutes from message to greeting
+
+I sent a test message into the group, playing a center struggling with its tuition records:
+
+```text
+08:01:57  me:   the tuition part is a mess. a new student just signed up
+                for an IELTS track but isn't placed in a class yet, and
+                already paid a first installment. how should I record this?
+08:04:03  bot:  We've received your question about how to record a new
+                student on an IELTS track who isn't placed in a class yet
+                but has already made a payment. We'll check and get back
+                to you as soon as possible.
+```
+
+Nobody touched anything. The decision Flash logged for this request: type `howto`, no escalation, 1,821 tokens total (1,580 in — 640 of them billed at the cache rate — and 241 out). At peak-hour prices that is about **$0.0006 per properly acknowledged support request**. At the scale of a few centers, the intake tier costs effectively nothing — which was the whole point: this tier must be cheap enough to never think about.
+
+One honest blemish on the day: around noon the Tailscale authentication window expired and the brain lost its path to the mini PC for almost five hours, until I clicked the re-authentication link. The bot on the mini PC kept listening and missed nothing — but yesterday's "12-hour window" footnote bit for real. Boxing the brain with an API solved half of the autonomy problem; the other half is a sturdier path into the machine, or moving the brain to live on the mini PC itself. Noted, for later.
+
+## Wrapping up
+
+Today the system greets customers on its own, no assistant needs to be awake: greet first, classify after, heavy work queues up. What is still missing is exactly what the diagram says: the how-to branch cannot yet answer in detail — it needs to look answers up in Examino's documents instead of guessing. That is the next session's job: give the brain a memory of documents to read, not just a polite mouth.

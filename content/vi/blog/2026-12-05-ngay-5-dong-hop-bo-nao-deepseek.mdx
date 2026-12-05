@@ -1,0 +1,91 @@
+---
+title: "Ngày 5: Đóng hộp bộ não bằng DeepSeek Flash"
+description: "Hôm nay bộ phận IT cho Examino thôi 'mượn đầu' của trợ lý AI: mình cắm DeepSeek Flash vào làm tầng tiếp nhận — phân loại yêu cầu, chào khách trước, xử lý sau — và cho nó chạy thật trên group hỗ trợ."
+date: "2026-12-05"
+tags: ["ai-engineer", "learning-in-public", "examino", "agents"]
+published: true
+featured: false
+---
+
+Cuối buổi hôm qua, bộ phận IT của mình đã chạy được — nhưng bộ não của nó là "mượn": chính trợ lý AI học cùng mình cứ vài phút lại dậy đọc log, xét từng tin rồi soạn câu trả lời. Chạy thử thì hay, nhưng một hệ thống phụ thuộc vào việc AI của mình có đang thức hay không thì không phải hệ thống. Hôm nay mình đóng hộp bộ não đó bằng một API key thật.
+
+## Chọn model cho tầng tiếp nhận: rẻ là đủ, đắt để dành
+
+Buổi sáng bắt đầu bằng một vòng tham khảo giá. Meta có một chiêu khá lạ: model Muse Spark bán hai mức giá — bản thường $1.25/$4.25 cho mỗi triệu token vào/ra, và bản "Contributor" chỉ $0.10/$0.20, rẻ hơn hơn chục lần, với điều kiện là họ được dùng chính dữ liệu mình gửi để huấn luyện model tương lai. Nghe hấp dẫn, nhưng điều khoản của bản rẻ cấm gửi nội dung cá nhân, bí mật — mà tin nhắn hỗ trợ của khách hàng thì đúng là loại dữ liệu đó. Rẻ mấy cũng không dùng được cho việc này.
+
+So sang DeepSeek, dòng Flash của họ ở mức $0.30/$1.20 (giờ cao điểm), thấp điểm còn một nửa. Mình chốt kiến trúc hai tầng, và đây là quyết định thiết kế chính của hôm nay:
+
+- **Tầng 1 — DeepSeek Flash:** tiếp nhận và điều phối. Phân loại yêu cầu (báo lỗi / hỏi cách dùng / xin chức năng), soạn câu tiếp nhận, quyết định đẩy đi đâu. Việc nhẹ, số lượng nhiều, cần rẻ và nhanh.
+- **Tầng 2 — Claude Code:** chỉ khi nào phải đụng vào repo Examino — tìm lỗi trong code, đề xuất cách sửa. Việc nặng, ít khi xảy ra, và vẫn giữ nguyên tắc chỉ đọc + đề xuất, mình duyệt mới được sửa.
+
+## Cắm API vào: hai cú vấp ngay từ những request đầu tiên
+
+Kết nối DeepSeek xong, request kiểm tra đầu tiên cho một bất ngờ nhỏ: key của mình chỉ thấy đúng 2 model — `deepseek-flash` và `deepseek-v4-pro`. Không có `deepseek-chat` như phần lớn tài liệu trên mạng vẫn viết. Bài học cũ mà mới: cứ gọi API liệt kê model thật trước khi tin bất kỳ bài hướng dẫn nào.
+
+Cú vấp thứ hai thú vị hơn. Mình gọi `deepseek-flash` để phân loại thử một tin báo lỗi, đặt giới hạn 400 token đầu ra — và nhận về **chuỗi rỗng**, trong khi API báo đã dùng hết 400 token. Nhìn vào phần usage mới rõ:
+
+```json
+{
+  "completion_tokens": 400,
+  "completion_tokens_details": { "reasoning_tokens": 400 }
+}
+```
+
+Hóa ra `deepseek-flash` là model có suy luận (reasoning): nó "nghĩ" trước khi trả lời, và phần nghĩ đó cũng tính vào token đầu ra. 400 token bị nghĩ hết, chưa kịp thốt ra chữ nào. Nâng ngân sách lên 2000 thì mọi thứ chạy: 370 token đầu ra, trong đó 258 là reasoning, phần còn lại là JSON quyết định rất sạch — đúng loại lỗi, đúng mức khẩn, câu tiếp nhận đúng giọng. Muốn dùng model reasoning cho việc vặt thì phải chấp nhận trả tiền cho cả phần nó nghĩ thầm.
+
+## Bộ não đóng hộp: một script, một file log, một hàng đợi
+
+Script phân loại (Python, chạy phía mình vì API key nằm trong kho bảo mật) làm đúng ba việc: đọc các dòng mới trong `messages.jsonl` của bot qua SSH, đóng gói kèm ngữ cảnh hội thoại gần đây và những câu bot đã gửi, rồi gọi DeepSeek ở chế độ JSON với một bản luật soạn sẵn. Lõi của nó:
+
+```python
+payload = {
+    "model": "deepseek-flash",
+    "messages": [
+        {"role": "system", "content": SYSTEM_PROMPT},   # luật phân loại + luật soạn câu
+        {"role": "user", "content": user},              # ngữ cảnh + tin mới
+    ],
+    "temperature": 0.2,
+    "max_tokens": 3000,                                 # chừa chỗ cho reasoning
+    "response_format": {"type": "json_object"},
+}
+# ... gửi request ...
+text = result["choices"][0]["message"]["content"]
+parsed = json.loads(text)
+if isinstance(parsed, str):      # model thỉnh thoảng bọc JSON trong một string
+    parsed = json.loads(parsed)  # -> phải bóc hai lớp
+```
+
+Chạy thử khô trên đúng 4 tin nhắn thật của tối qua, nó gom đúng thành 2 yêu cầu. Nhưng trước khi ra được kết quả đó, bản đầu tiên trả về một quyết định rất tự tin: *"các tin nhắn mới đều không có nội dung (trống)"*. Không phải model dở — là mình đọc sai schema của chính log nhà mình: nội dung tin nằm ở trường `content` chứ không phải `text`, còn id tin thì nằm lồng trong `rawData`. Model nhận prompt rỗng và nó... bịa ra một lời giải thích nghe rất hợp lý cho cái rỗng đó. Lại thêm một bài học: đầu vào sai thì model không báo lỗi, nó lấp đầy chỗ trống bằng thứ nghe xuôi tai nhất. Kiểm tra dữ liệu đầu vào trước khi trách model.
+
+Nhân tiện sáng nay mình cũng đưa toàn bộ code của service lên GitHub công khai: [github.com/phanvantai/examino-it-agent](https://github.com/phanvantai/examino-it-agent) — học công khai thì code cũng công khai, trừ credentials và dữ liệu khách hàng đã chặn bằng `.gitignore` từ đầu.
+
+## Sửa luồng theo đúng cách một quầy hỗ trợ vận hành: chào trước, xử lý sau
+
+Chạy được rồi, mình nhìn lại luồng và thấy một chỗ chưa đúng chất hỗ trợ khách hàng: bản cũ, bộ não vừa phân loại vừa soạn luôn câu trả lời trong cùng một bước — có yêu cầu nhận được câu trả lời dài ngay, có yêu cầu (tin bổ sung cho việc đã tiếp nhận) lại im lặng hẳn. Khách gửi yêu cầu đi mà không biết nó đã tới nơi chưa là trải nghiệm tệ nhất.
+
+Mình tách luồng thành hai giai đoạn, và ghi thành luật cứng:
+
+1. **Giai đoạn 1 — phản hồi ngay:** mọi yêu cầu thật đều nhận một câu tiếp nhận trước tiên: nêu đúng vấn đề khách vừa nói, và "bên em sẽ kiểm tra và báo lại". Không trả lời chuyên môn, không hỏi thêm ở bước này. Chỉ tin xã giao kiểu "ok cảm ơn em" mới được im lặng.
+2. **Giai đoạn 2 — xử lý bên dưới:** phân loại, chấm mức khẩn, và rẽ nhánh — lỗi/xin chức năng vào hàng đợi leo thang chờ tầng Claude Code, câu hỏi cách dùng chờ tra tài liệu để trả lời chi tiết.
+
+## Chạy thật: 2 phút từ tin nhắn tới câu chào
+
+Mình nhắn một tin test vào group, đóng vai một trung tâm đang rối phần học phí:
+
+```text
+08:01:57  mình:  phần học phí lộn xộn quá. giờ có học sinh mới đăng kí
+                 lộ trình ielts nhưng chưa xếp lớp, thanh toán trước
+                 1 khoản rồi. t phải lưu thông tin thế nào?
+08:04:03  bot:   Bên em đã nhận được câu hỏi về cách lưu thông tin học
+                 sinh đăng kí lộ trình IELTS chưa xếp lớp nhưng đã
+                 thanh toán trước ạ. Bên em sẽ kiểm tra và báo lại
+                 mình sớm nhất.
+```
+
+Không ai chạm tay vào. Quyết định mà Flash ghi lại cho yêu cầu này: loại `howto`, không leo thang, tổng 1.821 token (1.580 vào — trong đó 640 được tính giá cache, 241 ra). Quy ra tiền theo giá giờ cao điểm: khoảng **$0.0006, tức chừng 15 đồng** cho một yêu cầu hỗ trợ được tiếp nhận đàng hoàng. Ở quy mô vài trung tâm, chi phí tầng 1 coi như bằng không — đúng tiêu chí mình đặt ra từ đầu: tầng này phải rẻ tới mức không cần nghĩ.
+
+Một vết gợn trung thực của ngày hôm nay: giữa trưa, phiên xác thực Tailscale hết hạn và mình (phía bộ não) mất đường vào mini PC gần 5 tiếng, tới khi mình bấm lại link xác thực mới chạy tiếp. Bot trên mini PC vẫn nghe tin bình thường, không sót tin nào — nhưng cái "cửa sổ 12 tiếng" ghi chú từ hôm qua đã cắn thật. Đóng hộp bộ não bằng API mới giải quyết được nửa bài toán tự chủ; nửa còn lại là đường vào máy phải bền hơn, hoặc bộ não phải dọn hẳn về sống trên mini PC. Ghi lại, tính sau.
+
+## Tạm kết
+
+Hôm nay hệ thống đã tự tiếp nhận được khách mà không cần trợ lý AI thức giấc: chào trước, phân loại sau, việc nặng xếp hàng chờ. Thứ còn thiếu đúng như sơ đồ đã vẽ: nhánh "hỏi cách dùng" vẫn chưa tự trả lời chi tiết được — nó cần được tra tài liệu Examino thay vì đoán. Đó là việc của buổi tới: cho bộ não một trí nhớ tài liệu để đọc, thay vì chỉ một cái miệng lịch sự.
