@@ -1,0 +1,69 @@
+---
+title: "Ngày 6: Dạy bot báo lại — trả lời có căn cứ, không bịa"
+description: "Sau câu 'đã tiếp nhận' của ngày 5, hôm nay bộ phận IT cho Examino học giai đoạn 2: tự tra tài liệu trong repo, soạn câu trả lời có căn cứ để mình duyệt, rồi mới báo lại khách — và nâng cấp khâu tra cứu lên RAG ngữ nghĩa bằng embedding."
+date: "2026-12-06"
+tags: ["ai-engineer", "learning-in-public", "examino", "agents", "rag"]
+published: true
+featured: false
+---
+
+Câu "bên em đã tiếp nhận, sẽ báo lại sau" ở ngày 5 mới là nửa việc. Một bộ phận IT mà chỉ biết nhận việc chứ không biết trả lời thì vẫn là cái hộp thư. Hôm nay mình làm giai đoạn 2 — phần "báo lại" — và nguyên tắc mình đặt ra từ đầu: **bot chỉ được trả lời dựa trên tài liệu thật của Examino, không có căn cứ thì nói là chưa có, tuyệt đối không bịa.**
+
+## Luồng báo lại: tra cứu → soạn nháp → mình duyệt → mới đăng
+
+Thiết kế chốt như sau. Khi một yêu cầu thuộc dạng "hỏi cách dùng" đã được tiếp nhận, hệ thống sẽ:
+
+1. Tra cứu tài liệu sản phẩm ngay trong repo Examino (thư mục `docs/`, các bản ghi quyết định kiến trúc ADR, tài liệu nghiệp vụ).
+2. Đưa các đoạn liên quan cho DeepSeek Flash soạn một câu trả lời chi tiết — chỉ dùng thông tin trong các đoạn đó.
+3. Bản nháp được gửi cho mình duyệt trong chat. Mình gật đầu thì bot mới đăng vào group, trả lời kèm trích dẫn đúng tin nhắn gốc của khách.
+
+Phần duyệt tay này mình giữ cố ý: khách đầu tiên sắp vào là một trung tâm thật, và một câu trả lời sai tự động đăng đi thì mất niềm tin nhanh hơn là trả lời chậm một chút.
+
+## Bài học đắt nhất hôm nay: repo trên máy đã cũ 179 commit
+
+Bản nháp đầu tiên soạn ra đọc rất ổn — cho đến khi mình kiểm tra lại và phát hiện clone repo Examino trên mini PC đang kẹt ở một nhánh tính năng cũ từ giữa tháng 11, **chậm hơn nhánh chính 179 commit**. Nghĩa là bot tra cứu trên tài liệu của một Examino đã không còn tồn tại. Bản nháp đó bỏ hẳn, kéo repo về `main` mới nhất rồi soạn lại từ đầu.
+
+Từ hôm nay có thêm một luật cứng trong quy trình: **trước khi soạn bất kỳ câu trả lời nào, phải kiểm tra repo đang ở commit mới nhất của nhánh chính** — lệch là dừng, không soạn. Nghe hiển nhiên, nhưng đây đúng là loại lỗi không ai nghĩ tới cho đến khi nó xảy ra: hệ thống chạy trơn tru, câu chữ mượt mà, chỉ có điều sự thật bên dưới đã cũ.
+
+## Ca thật đầu tiên: khép vòng ack → trả lời
+
+Câu hỏi để thử là ca có sẵn từ hôm trước: học sinh đăng ký lộ trình IELTS, chưa xếp lớp nhưng đã đóng trước một khoản, học phí đang lộn xộn thì lưu thông tin thế nào. Dựa trên tài liệu Billing v2 mới nhất, bản nháp chỉ ra đúng nghiệp vụ mình đã thiết kế mà suýt quên mất: Examino cho **mở sổ học phí cho học viên ngay cả khi chưa xếp lớp** — mở sổ ở trang học viên, ghi khoản thu trước vào đó, tiền thừa tự nằm chờ; khi nào xếp lớp, khoản học phí sinh ra sẽ tự nhận phần tiền dư, không phải đối chiếu tay. Sổ chỉ ghi thêm, ghi sai thì đảo khoản chứ không sửa trực tiếp.
+
+Mình duyệt bản nháp (sửa thêm một bước tạo hồ sơ ở đầu), bot đăng vào group lúc 22:39. Vòng lặp tiếp nhận → tra cứu → duyệt → báo lại coi như khép kín lần đầu tiên, đầu cuối đều là dữ kiện thật.
+
+## Nâng cấp tra cứu: từ khớp từ khóa lên RAG ngữ nghĩa
+
+Khâu tra cứu ban đầu của mình chỉ là khớp từ khóa — đúng nghĩa "RAG-lite": lấy đoạn chứa từ giống trong câu hỏi rồi đưa cho model. Nó lộ điểm yếu rất nhanh: khách hỏi bằng tiếng đời thường, không dùng đúng thuật ngữ trong tài liệu là không tìm thấy gì.
+
+Tối nay mình nâng cấp lên embedding ngữ nghĩa, quy trình quen thuộc của RAG:
+
+- Chẻ toàn bộ tài liệu thành **479 đoạn** theo cấu trúc tiêu đề.
+- Embed từng đoạn bằng `gemini-embedding-001` (chế độ `RETRIEVAL_DOCUMENT`, 768 chiều, đã chuẩn hoá độ dài vector), lưu thành một file chỉ mục 4,6 MB ngay trên mini PC.
+- Lúc có câu hỏi, embed câu hỏi bằng cùng model (chế độ `RETRIEVAL_QUERY`) rồi đo độ tương đồng cosine với toàn bộ chỉ mục:
+
+```python
+def embed_query(text):
+    """Embed one question as a normalized RETRIEVAL_QUERY vector."""
+    result = gemini_post(f"models/{EMBED_MODEL}:embedContent", {
+        "content": {"parts": [{"text": text}]},
+        "taskType": "RETRIEVAL_QUERY",
+        "outputDimensionality": EMBED_DIMS,
+    })
+    vector = result["embedding"]["values"]
+    norm = math.sqrt(sum(v * v for v in vector)) or 1.0
+    return [v / norm for v in vector]
+```
+
+Vài con số thật của lần dựng chỉ mục đầu tiên: tổng tài liệu khoảng 175.000 token; gói miễn phí của Gemini giới hạn 30.000 token embedding mỗi phút nên phải chạy chậm có nhịp, mất khoảng 11 phút. Còn lúc vận hành thì mỗi câu hỏi chỉ tốn chừng 100 token để embed — gần như không đáng kể. Nếu khâu embedding lỗi giữa chừng, hệ thống tự lùi về khớp từ khóa như cũ chứ không sập.
+
+## Đối chiếu thẳng thắn: ngữ nghĩa thắng, nhưng chưa hoàn hảo
+
+Mình thử 3 câu hỏi trên cả hai cách:
+
+- Câu IELTS/học phí gốc: ngữ nghĩa trả về 4 đoạn đầu đều đúng trọng tâm; từ khóa cũng khá nhưng lọt một đoạn về đăng nhập tài khoản không liên quan.
+- Câu đời thường "bé đóng tiền giữ chỗ trước rồi mà chưa có lớp thì nhập vào đâu hả em": từ khóa **không tìm được gì**; ngữ nghĩa tìm được, nhưng đoạn đúng nhất ("mở sổ trước khi xếp lớp") chỉ xếp hạng 6 — các đoạn về "xếp lớp trước" (một tính năng khác hẳn) chen lên trên vì gần nghĩa bề mặt.
+- Câu về sĩ số điểm danh sau khi bớt học viên: ngữ nghĩa trúng ngay các đoạn về điểm danh; từ khóa lạc hẳn sang học phí.
+
+Kết luận của mình: ngữ nghĩa thắng rõ và đủ tốt để dùng thật, điểm yếu còn lại sẽ xử lý sau bằng cách lai hai phương pháp (hybrid). Nhưng cứ commit bản đang chạy tốt đã, tối ưu để sau.
+
+Bot của mình giờ không chỉ biết nói "đã nhận" — nó biết đường tra cứu, biết trả lời có căn cứ, và biết im lặng nhận là chưa có thông tin thay vì bịa. Vẫn là những bước nhỏ mỗi ngày, nhưng mỗi bước đều là việc thật chạy trên sản phẩm thật. Mình tin cứ tích luỹ đều như vậy, đến cuối chặng nhìn lại sẽ thấy một hệ thống tử tế.

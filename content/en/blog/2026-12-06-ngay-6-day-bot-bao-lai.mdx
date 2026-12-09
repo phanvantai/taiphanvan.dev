@@ -1,0 +1,69 @@
+---
+title: "Day 6: Teaching the Bot to Report Back — Grounded Answers, No Making Things Up"
+description: "After Day 5's 'we've received it', today the Examino IT department learns stage 2: search the repo's own documentation, draft a grounded answer for my approval, then report back to the customer — plus a retrieval upgrade to semantic RAG with embeddings."
+date: "2026-12-06"
+tags: ["ai-engineer", "learning-in-public", "examino", "agents", "rag"]
+published: true
+featured: false
+---
+
+Day 5's "we've received your request, we'll report back" was only half the job. An IT department that can take requests but never answers them is just a mailbox. Today I built stage 2 — the "report back" part — with one rule set from the start: **the bot may only answer from Examino's real documentation; if there's no grounding, it says so, and it never makes things up.**
+
+## The report-back flow: retrieve → draft → my approval → post
+
+The design I settled on: when a "how do I…" request has been acknowledged, the system will:
+
+1. Search the product documentation inside the Examino repo (the `docs/` folder, architecture decision records, business docs).
+2. Hand the relevant passages to DeepSeek Flash to draft a detailed answer — using only what's in those passages.
+3. Send the draft to me in chat for approval. Only after I approve does the bot post it to the group, quoting the customer's original message.
+
+Keeping a human approval step is deliberate: the first real customer is about to come on board, and one confidently wrong auto-posted answer destroys trust faster than a slightly slow reply.
+
+## Today's most expensive lesson: the repo on the machine was 179 commits stale
+
+The first draft read beautifully — until I checked and found the Examino clone on the mini PC was stuck on an old feature branch from mid-November, **179 commits behind main**. The bot had been searching documentation of an Examino that no longer exists. That draft went in the bin; I pulled the repo to the latest `main` and drafted again from scratch.
+
+From today there's a hard rule in the process: **before drafting any answer, verify the repo is at the latest commit of main** — if it's behind, stop, don't draft. It sounds obvious, but this is exactly the kind of failure nobody thinks of until it happens: the system runs smoothly, the prose is polished, only the facts underneath are stale.
+
+## The first real case: closing the ack → answer loop
+
+The test question was already waiting from the day before: a student signed up for an IELTS track, not yet placed in a class, but has already prepaid part of the tuition while the tuition records are a mess — how should the centre store this? Grounded in the latest Billing v2 docs, the draft surfaced a rule I designed myself and nearly forgot: Examino lets you **open a tuition ledger for a student before they're placed in any class** — open it on the student page, record the prepayment there, and any overpayment sits as credit; when the student is later placed, the tuition charge generated at placement automatically absorbs that credit, no manual reconciliation. The ledger is append-only — mistakes are fixed with a reversal entry, never by editing.
+
+I approved the draft (adding one step at the top about creating the student profile), and the bot posted it to the group at 22:39. The loop — acknowledge → retrieve → approve → report back — closed end-to-end for the first time, on real data throughout.
+
+## Upgrading retrieval: from keyword matching to semantic RAG
+
+My first retrieval was plain keyword matching — "RAG-lite", honestly: pull passages containing words from the question and hand them to the model. Its weakness showed fast: customers ask in everyday language, and if they don't use the documentation's exact terms, nothing is found.
+
+Tonight I upgraded to semantic embeddings, the standard RAG pipeline:
+
+- Split the whole documentation into **479 chunks** along its heading structure.
+- Embed each chunk with `gemini-embedding-001` (`RETRIEVAL_DOCUMENT` mode, 768 dimensions, L2-normalized), stored as a single 4.6 MB index file right on the mini PC.
+- When a question arrives, embed the question with the same model (`RETRIEVAL_QUERY` mode) and rank the whole index by cosine similarity:
+
+```python
+def embed_query(text):
+    """Embed one question as a normalized RETRIEVAL_QUERY vector."""
+    result = gemini_post(f"models/{EMBED_MODEL}:embedContent", {
+        "content": {"parts": [{"text": text}]},
+        "taskType": "RETRIEVAL_QUERY",
+        "outputDimensionality": EMBED_DIMS,
+    })
+    vector = result["embedding"]["values"]
+    norm = math.sqrt(sum(v * v for v in vector)) or 1.0
+    return [v / norm for v in vector]
+```
+
+Some real numbers from the first index build: the corpus is about 175,000 tokens; Gemini's free tier caps embedding at 30,000 tokens per minute, so the build had to pace itself and took around 11 minutes. At runtime, embedding one question costs only about 100 tokens — negligible. And if embedding fails mid-flight, the system quietly falls back to keyword retrieval instead of going down.
+
+## An honest comparison: semantic wins, but isn't perfect
+
+I ran three questions through both approaches:
+
+- The original IELTS/tuition question: semantic search returned four top chunks, all on target; keyword search was decent too but let in an unrelated passage about account login.
+- An everyday phrasing — "the kid already paid a deposit to hold a spot but has no class yet, where do I enter that?" — keyword search found **nothing**; semantic search found the right material, but the single best chunk ("open a ledger before placement") only ranked #6, because passages about "advance placement" (a completely different feature) crowded the top on surface similarity.
+- A question about attendance headcount after removing students: semantic search nailed the attendance passages; keyword search wandered off into tuition.
+
+My conclusion: semantic search is clearly better and good enough for real use; the remaining weakness gets fixed later with a hybrid of both methods. But ship what's working first — optimize after.
+
+My bot can now do more than say "received" — it knows how to look things up, answer with grounding, and admit when it doesn't have the information instead of inventing it. Still small steps every day, but every step is real work running on a real product. I believe that if I keep accumulating like this, by the end of the road I'll be looking at a proper system.
