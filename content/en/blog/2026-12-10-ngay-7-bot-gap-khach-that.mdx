@@ -1,0 +1,85 @@
+---
+title: "Day 7: The bot meets a real customer — and the quality ceiling is the data"
+description: "The Examino IT department officially joined a real language centre's support group. The first case exposed three bugs in one afternoon: triple acknowledgements, retrieval missing the docs, and a draft missing the main point. After fixing all three, I realised the quality ceiling of RAG is not the algorithm but the data — and settled the architecture for the bot's second brain."
+date: "2026-12-10"
+tags: ["ai-engineer", "learning-in-public", "examino", "agents", "rag"]
+published: true
+featured: false
+---
+
+Today the bot left the practice field. In the morning, the classification and answer-drafting brain moved entirely onto the mini PC — the service has to run independently where it is deployed, not depend on whether I or my assistant happen to be connected to the machine. It listens to the designated groups, waits for about three minutes of quiet after the latest message, then handles the whole burst at once. Logs are complete and kept in full, only segmented by file size. In the afternoon, I added the bot to the support group of a real language centre running on Examino.
+
+Less than five minutes after the greeting message, the first case arrived: the centre's manager asked whether test links for each level were available yet.
+
+## Bug one: acknowledging three times
+
+The bot's flow is "ack first": every new request gets exactly one acknowledgement restating the issue, then stage-two processing happens. She sent three messages — the question, a supplement, then the specifics: Cambridge test links for primary, secondary, and IELTS. The bot acknowledged all three:
+
+```text
+16:48:22  Got it — your request about test links for each level...
+16:52:22  Got your supplement about needing test links...
+17:00:43  Got your supplement about Cambridge test links...
+```
+
+The third one even landed after the substantive reply. The cause was a rule I had set myself the day before: "every genuine request, including supplements, gets an acknowledgement." Reasonable on paper, spam in practice. The fix has two layers: the prompt now teaches ack-exactly-once and silence on supplements, plus a hard guard in code that does not depend on the model obeying:
+
+```python
+if decision_type == "info":
+    # Supplement to an already-acked request: never ack again,
+    # whatever the model drafted.
+    row["skipped"] = "info supplement — no ack"
+    continue
+```
+
+The lesson: important rules do not belong only in the prompt. A prompt is advice; code is law.
+
+A second hole surfaced along the way: the bot did not distinguish senders, so my own messages in a customer group could be read as support requests. My main account is now registered as the "operator" — in customer groups my messages are context only and the bot never reacts to them; in the staging group I still play the customer for live tests.
+
+## Bug two: retrieval missing the docs
+
+Stage two drafted an answer for this case and concluded "not grounded": the documentation contains no list of test links by level. The bot did not invent one — exactly as designed. But I know the feature exists: create a Quick Test exam and the system issues a public link to send students. So why did retrieval miss it?
+
+Measuring showed the right documentation sections (class tests, content management, Quick Test for leads) ranked 11th to 50th in semantic search. The top spots went to generic chunks, and the developers' "Tests" sections — software testing — dominated both semantic and keyword search, because the question contains the word "test". The customer's question is short and colloquial; the docs are written for developers to code from.
+
+I rebuilt retrieval in four layers: drop the software-testing sections from the corpus; rewrite the question into documentation vocabulary before searching (one small model call turns "test links for each level" into "Quick Test, class tests, exams, Cambridge Starters Movers Flyers KET PET IELTS"); run semantic and keyword search in parallel and fuse by rank; finally, a model pass re-ranks the candidate chunks by "does this section actually answer the question". The prepaid-deposit case — a known weakness since the RAG was built — now puts the correct billing section first. The manager's question itself now produces a grounded draft.
+
+But the sample answer still sometimes misses Quick Test as the headline. Because the flow "to get a link, do these steps" is written nowhere from the user's point of view — the information is scattered across three specification files. No retriever, however good, can surface an answer that does not exist in the documentation in the asker's language.
+
+## Settling the architecture: a second brain for the bot
+
+That is when I realised this RAG system's quality ceiling is no longer the algorithm. It is the data. The solution settled tonight: a Markdown knowledge base written specifically for the bot — its second brain. I am writing the detailed architecture down here, because this decision will shape the bot's quality for a long time.
+
+## The second-brain architecture
+
+The most important organising principle I took away: **organise by how knowledge will be retrieved and used, not by a tidy taxonomy.** The bot does not browse folders; it finds the passage matching a question. So what decides quality is not the folder tree, but whether each note stands on its own:
+
+- **One note = one answerable question** (atomic notes). A retrieved passage must be self-contained, not require reading three other files.
+- **The title is the question users actually ask** — "How do I get a test link for students?" matches what customers type ten times better than a specification-style title like "Quick Test configuration".
+- **A fixed template for every note:** question → steps → caveats → other ways of asking the same thing → related notes. A consistent template matters more than a clever folder tree. The "other ways of asking" section is exactly what developer docs lack, and it bridges the customer's language and the system's language.
+- **Folders split coarsely by type only**; cross-relationships are handled by wiki links `[[...]]`, never a deep classification tree. Real questions never arrive along the tree you drew.
+- **Do not over-design upfront.** Structure grows from real cases; classifying early, before data exists, is the classic knowledge-management mistake.
+
+The vault structure:
+
+```text
+examino-brain/            (its own private repo)
+├── tinh-nang/            one note per feature, user viewpoint
+├── cau-hoi-thuong-gap/   FAQ in the words centres actually ask
+├── ca-ho-tro/            one note per resolved support case
+├── trung-tam/            per-centre notes
+└── _mau/                 note templates
+```
+
+Notes come from three sources. The main one is **resolved support cases**: my assistant drafts a note from the case log, I approve it, then it enters the vault — the more the bot serves, the smarter it gets, because knowledge accumulates from real cases, not only from documentation. The second source is me writing directly when I want to teach the bot something new. The third is seed notes drafted from confirmed knowledge, each approved by me. One hard rule: **no note enters the vault without passing my eyes** — this is the bot's source of truth, and one wrong note means systematically wrong answers.
+
+On tooling: I open the vault in Obsidian on my Mac to write and cross-link, and use the graph view to see what the bot knows and where the gaps are. But be clear about the boundary — at runtime the bot does not know what Obsidian is; it reads plain Markdown files on the mini PC. Obsidian is an authoring tool for humans, not magic; underneath it is still files, and that is the strength: no platform lock-in, git-managed versions, directly readable by AI.
+
+How the bot will use the vault (wiring comes tomorrow): two-layer retrieval, **the second brain first, product documentation second** as the fallback for deep detail. Vault notes go into the same semantic index, tagged by source so they rank first when results are fused. The mini PC pulls the repo before each answer cycle and rebuilds the index when the vault changes — I edit a note on my Mac, push, and minutes later the bot uses the new version, no restart needed. The ack-first flow and draft approval before posting stay unchanged; the vault only raises the input quality of the drafting step.
+
+Privacy boundaries were settled too: the vault lives in a private repo separate from the public bot repo, because it holds per-centre notes and real support cases. Centre notes contain operational information only — no passwords, no individual student data. The bot may use a centre's notes when answering that centre, never mixed across to another.
+
+Measuring whether it works: the first check is today's very question — "are test links for each level available yet" must hit the Quick Test note at rank one. Longer term, an eval set built from real cases will measure the grounded-answer rate and how often drafts pass my approval unchanged; the thicker the vault, the higher those rates. That is the bot's learning curve, visible in numbers.
+
+Architecture settled, private repo created and pushed tonight, with the note template and the first seed note written from today's case. Wiring the vault into retrieval comes tomorrow — today already held enough for one day.
+
+Looking back at the whole day: morning, the brain moved home; afternoon, the bot met a real customer and tripped over three bugs; evening, we settled the architecture for it to learn from exactly such cases. It is a journey, and a habit of small steps every day — I believe that accumulates enough quality for the final project.

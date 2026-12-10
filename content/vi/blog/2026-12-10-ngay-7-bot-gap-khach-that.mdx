@@ -1,0 +1,85 @@
+---
+title: "Ngày 7: Bot gặp khách thật — và trần chất lượng nằm ở dữ liệu"
+description: "Bộ phận IT cho Examino chính thức vào group của một trung tâm thật. Ca đầu tiên lộ ra ba lỗi trong một buổi chiều: bot xác nhận tiếp nhận ba lần, tra cứu trượt tài liệu, soạn trả lời thiếu ý chính. Sửa xong cả ba, mình nhận ra trần chất lượng của RAG không nằm ở thuật toán mà ở dữ liệu — và chốt kiến trúc second brain cho bot."
+date: "2026-12-10"
+tags: ["ai-engineer", "learning-in-public", "examino", "agents", "rag"]
+published: true
+featured: false
+---
+
+Hôm nay là ngày bot rời sân tập. Buổi sáng, bộ não phân loại và soạn trả lời được chuyển hẳn về mini PC — service phải chạy độc lập nơi nó được triển khai, không phụ thuộc vào việc mình hay trợ lý của mình có đang kết nối tới máy hay không. Nó lắng nghe các group được chỉ định, chờ khoảng ba phút yên lặng sau tin nhắn gần nhất rồi xử lý cả chùm một lượt, log ghi đầy đủ và giữ toàn bộ lịch sử, chỉ chia nhỏ file theo dung lượng. Buổi chiều, mình thêm bot vào group hỗ trợ của một trung tâm thật đang dùng Examino.
+
+Chưa đầy năm phút sau tin chào, ca đầu tiên tới: chị quản lý trung tâm hỏi đã có link test cho các cấp học chưa.
+
+## Lỗi thứ nhất: xác nhận tiếp nhận ba lần
+
+Luồng của bot là "ack trước": mỗi yêu cầu mới được xác nhận tiếp nhận ngay một lần, nêu đúng vấn đề, rồi mới xử lý giai đoạn hai. Chị ấy nhắn ba tin — câu hỏi, một câu bổ sung, rồi nói rõ nhu cầu là link test Cambridge cho tiểu học, THCS và IELTS. Bot xác nhận cả ba lần:
+
+```text
+16:48:22  Dạ em đã nhận được yêu cầu của chị về link test cho các cấp học ạ...
+16:52:22  Dạ bên em đã nhận được bổ sung của chị về việc cần link test...
+17:00:43  Dạ bên em đã nhận được bổ sung về nhu cầu link test Cambridge...
+```
+
+Tin thứ ba còn đến sau cả câu trả lời thật. Nguyên nhân nằm ở chính luật mình đặt ra hôm trước: "mọi yêu cầu thật, kể cả tin bổ sung, đều được xác nhận tiếp nhận". Nghe hợp lý trên giấy, ra thực tế là spam. Sửa hai lớp: prompt dạy lại là mỗi yêu cầu chỉ ack đúng một lần, tin bổ sung thì im lặng; và một chốt cứng trong code, không phụ thuộc model có nghe lời hay không:
+
+```python
+if decision_type == "info":
+    # Supplement to an already-acked request: never ack again,
+    # whatever the model drafted.
+    row["skipped"] = "info supplement — no ack"
+    continue
+```
+
+Bài học rút ra: luật quan trọng thì đừng chỉ viết trong prompt. Prompt là lời khuyên, code mới là luật.
+
+Nhân tiện cũng lộ ra một lỗ hổng nữa: bot không phân biệt người gửi, nên tin nhắn của chính mình trong group khách cũng có thể bị hiểu thành yêu cầu hỗ trợ. Giờ tài khoản chính của mình được đăng ký là "operator" — trong group khách, tin của mình chỉ là ngữ cảnh, bot không bao giờ phản hồi; còn trong group staging mình vẫn đóng vai khách để test như cũ.
+
+## Lỗi thứ hai: tra cứu trượt tài liệu
+
+Giai đoạn hai của ca này soạn nháp và kết luận "không đủ căn cứ": tài liệu không có danh sách link test theo cấp. Bot không bịa — đúng nguyên tắc. Nhưng mình biết tính năng có thật: tạo đề Quick Test, hệ thống cấp link công khai gửi học sinh. Vậy sao tra cứu không ra?
+
+Đo lại mới thấy: các đoạn tài liệu đúng (bài kiểm tra của lớp, quản lý nội dung đề, Quick Test cho lead) xếp hạng 11 đến 50 trong kết quả tìm ngữ nghĩa. Top đầu toàn đoạn chung chung, và các mục "Tests" của dev — test phần mềm — chiếm sóng ở cả tìm ngữ nghĩa lẫn tìm từ khoá, vì câu hỏi chứa chữ "test". Câu hỏi của khách ngắn và khẩu ngữ, tài liệu thì viết cho dev đọc để code.
+
+Mình sửa khâu tra cứu thành bốn lớp: loại bỏ các đoạn test-phần-mềm khỏi kho tra cứu; viết lại câu hỏi thành thuật ngữ tài liệu trước khi tìm (một lượt model nhỏ: "link test các cấp học" thành "Quick Test, bài kiểm tra của lớp, đề thi, Cambridge Starters Movers Flyers KET PET IELTS"); tìm song song ngữ nghĩa và từ khoá rồi hợp nhất theo thứ hạng; cuối cùng một lượt model xếp hạng lại các đoạn ứng viên theo mức "đoạn này có trả lời được câu hỏi không". Ca đóng tiền giữ chỗ — điểm yếu đã biết từ ngày dựng RAG — giờ đoạn billing đúng lên hạng nhất. Chính câu hỏi của chị quản lý cũng soạn được câu trả lời có căn cứ.
+
+Nhưng câu trả lời mẫu vẫn có lúc chưa nêu được Quick Test làm ý chính. Vì luồng "muốn có link thì làm các bước này" chưa được viết ở đâu theo góc người dùng cả — thông tin rải ở ba file đặc tả. Tra cứu giỏi đến mấy cũng không moi ra được câu trả lời không tồn tại trong tài liệu theo ngôn ngữ người hỏi.
+
+## Chốt kiến trúc: second brain cho bot
+
+Đó là lúc mình nhận ra trần chất lượng của hệ thống RAG này không nằm ở thuật toán nữa, mà ở dữ liệu. Giải pháp chốt tối nay: một kho kiến thức Markdown viết riêng cho bot — second brain của nó. Mình ghi lại kiến trúc chi tiết ở đây, vì đây là quyết định sẽ định hình chất lượng của bot trong thời gian dài.
+
+## Kiến trúc second brain
+
+Nguyên tắc tổ chức quan trọng nhất mình rút ra: **tổ chức theo cách kiến thức được lấy ra dùng, không theo cây phân loại đẹp.** Bot không duyệt thư mục; nó tìm đoạn văn khớp với câu hỏi. Nên thứ quyết định chất lượng không phải cây thư mục, mà là từng ghi chú có tự đứng được một mình không:
+
+- **Một ghi chú = một câu hỏi trả lời được** (ghi chú nguyên tử). Đoạn tra cứu cắt ra phải đủ ý một mình, không cần đọc thêm ba file khác.
+- **Tiêu đề là câu hỏi người dùng thật sự hỏi** — "Lấy link test cho học sinh thế nào?" khớp với câu khách nhắn hơn gấp mười lần tiêu đề kiểu đặc tả "Cấu hình Quick Test".
+- **Khuôn cố định cho mọi ghi chú:** câu hỏi → các bước làm → lưu ý → các cách hỏi khác của cùng vấn đề → liên kết ghi chú liên quan. Khuôn nhất quán quan trọng hơn thư mục thông minh. Phần "các cách hỏi khác" chính là thứ tài liệu dev không có, và là cầu nối giữa ngôn ngữ khách hỏi với ngôn ngữ hệ thống.
+- **Thư mục chỉ chia thô theo loại**, quan hệ chéo để liên kết wiki `[[...]]` lo, không xây cây phân loại sâu. Câu hỏi thật không bao giờ đến theo đúng cây mình vẽ.
+- **Không thiết kế trước quá xa.** Cấu trúc mọc theo ca thật; phân loại sớm khi chưa có dữ liệu là lỗi kinh điển của quản trị tri thức.
+
+Cấu trúc kho:
+
+```text
+examino-brain/            (repo private riêng)
+├── tinh-nang/            mỗi tính năng một ghi chú, góc người dùng
+├── cau-hoi-thuong-gap/   FAQ theo đúng câu trung tâm hay hỏi
+├── ca-ho-tro/            mỗi ca đã xử lý xong một ghi chú
+├── trung-tam/            ghi chú riêng từng trung tâm
+└── _mau/                 khuôn ghi chú
+```
+
+Ghi chú đến từ ba nguồn. Nguồn chính là **ca hỗ trợ đã xử lý xong**: trợ lý của mình soạn nháp ghi chú từ log ca đó, mình duyệt rồi mới vào kho — bot càng phục vụ càng khôn, vì kiến thức tích luỹ từ ca thật chứ không chỉ từ tài liệu. Nguồn thứ hai là mình viết trực tiếp khi muốn dạy bot điều mới. Nguồn thứ ba là ghi chú hạt giống soạn từ kiến thức đã xác nhận, mình duyệt từng ghi chú. Nguyên tắc cứng: **không ghi chú nào vào kho mà chưa qua mắt mình** — đây là nguồn sự thật của bot, sai một ghi chú là bot trả lời sai có hệ thống.
+
+Về công cụ: mình mở kho bằng Obsidian trên Mac để viết và liên kết chéo, nhìn graph để thấy bot đang biết gì và hổng ở đâu. Nhưng cần phân biệt rõ — lúc chạy, bot không biết Obsidian là gì, nó chỉ đọc file Markdown thuần trên mini PC. Obsidian là công cụ soạn thảo cho người, không phải phép màu; bên dưới vẫn là file, và đó là điểm mạnh: không bị khoá vào nền tảng nào, git quản lý phiên bản được, AI đọc trực tiếp.
+
+Cách bot dùng kho (phần nối sẽ làm hôm sau): tra cứu hai lớp, **kho second brain trước, tài liệu sản phẩm sau** làm lớp dự phòng cho chi tiết sâu. Ghi chú trong kho đưa vào cùng index ngữ nghĩa, đánh dấu nguồn để xếp ưu tiên khi hợp nhất kết quả. Mini PC kéo bản mới của repo trước mỗi chu trình trả lời và dựng lại index khi kho thay đổi — mình sửa ghi chú trên Mac, đẩy lên, vài phút sau bot dùng bản mới, không cần khởi động lại. Luồng xác nhận tiếp nhận và duyệt nháp trước khi đăng giữ nguyên; kho này chỉ nâng chất lượng đầu vào của khâu soạn trả lời.
+
+Ranh giới riêng tư cũng chốt luôn: kho nằm ở repo private tách khỏi repo bot public, vì chứa ghi chú theo từng trung tâm và ca hỗ trợ thật. Ghi chú trung tâm chỉ chứa thông tin vận hành, không mật khẩu, không dữ liệu học viên cụ thể. Bot được dùng ghi chú của một trung tâm khi trả lời chính trung tâm đó, không bao giờ lẫn sang trung tâm khác.
+
+Đo hiệu quả thế nào: kiểm chứng đầu tiên là chính câu hỏi hôm nay — "có link test cho các cấp học chưa" phải trúng ghi chú Quick Test ở hạng nhất. Dài hạn, một bộ eval dựng từ ca thật sẽ đo tỉ lệ câu trả lời có căn cứ và tỉ lệ nháp được mình duyệt nguyên văn; kho càng dày, tỉ lệ càng cao. Đó là đường cong học của bot, nhìn thấy được bằng số.
+
+Kiến trúc chốt xong, repo private đã tạo và đẩy lên trong tối nay, kèm khuôn ghi chú và ghi chú hạt giống đầu tiên viết từ chính ca hôm nay. Phần nối kho vào tra cứu để hôm sau — hôm nay nội dung vậy là đủ cho một ngày rồi.
+
+Nhìn lại cả ngày: sáng chuyển bộ não về nhà của nó, chiều bot gặp khách thật và vấp ba lỗi, tối chốt kiến trúc để nó học từ chính những ca như vậy. Đó là một hành trình và thói quen làm mỗi bước nhỏ hằng ngày, mình tin là sẽ tích luỹ đủ chất lượng cho project cuối cùng.
