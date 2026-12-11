@@ -1,0 +1,72 @@
+---
+title: "Ngày 8: Dạy bot học từ ca thật — second brain vào tra cứu và ranh giới dữ liệu"
+description: "Hôm nay nối kho second brain vào tra cứu của bot: ghi chú phải qua duyệt mới được dùng, câu hỏi của khách hôm qua tra trúng hạng nhất. Buổi tối một ca thật nữa lộ ra bot chưa hiểu ranh giới dữ liệu — nội dung giảng dạy là việc trung tâm tự làm, bot chỉ hướng dẫn — và mình dạy nó ngay trong tối."
+date: "2026-12-11"
+tags: ["ai-engineer", "learning-in-public", "examino", "agents", "rag"]
+published: true
+featured: false
+---
+
+Kiến trúc second brain chốt tối qua, hôm nay nối vào bot thật. Trọng tâm của ngày vẫn là một việc: cải thiện chất lượng bot từ chính những ca nó gặp.
+
+## Nối second brain vào tra cứu
+
+Ba quyết định khi nối kho ghi chú vào khâu tra cứu của giai đoạn hai:
+
+Thứ nhất, **chỉ ghi chú đã duyệt mới vào tra cứu, và chốt này nằm trong code**. Mỗi ghi chú có trường trạng thái trong phần đầu file; bot chỉ đọc ghi chú `trang-thai: da-duyet`. Ghi chú nháp nằm trong kho cũng không lọt vào câu trả lời được:
+
+```python
+def vault_chunks():
+    chunks = []
+    for path in vault_note_paths():
+        meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        if meta.get("trang-thai") != "da-duyet":
+            continue  # chưa qua duyệt thì bot không được đọc
+        chunks.extend(split_note(path, meta, body))
+    return chunks
+```
+
+Cùng bài học hôm qua: luật quan trọng thì code giữ, prompt chỉ khuyên.
+
+Thứ hai, **ghi chú second brain xếp trên tài liệu sản phẩm**. Khi hợp nhất kết quả tìm ngữ nghĩa và từ khoá, đoạn từ kho được nhân trọng số 1,5. Tài liệu dev vẫn là lớp dự phòng cho chi tiết sâu, nhưng câu trả lời theo góc người dùng phải thắng.
+
+Thứ ba, **kho tự cập nhật**: trước mỗi chu trình trả lời, mini PC kéo bản mới của repo ghi chú; kho thay đổi thì dựng lại chỉ mục ngữ nghĩa ở nền. Mình duyệt ghi chú, đẩy lên, bot dùng bản mới mà không cần khởi động lại.
+
+Kiểm chứng bằng chính ca hôm qua. Ghi chú hạt giống Quick Test được viết lại theo thiết kế mới mình vừa sửa trong sản phẩm, mình duyệt, kích hoạt. Chạy lại câu hỏi gốc của chị quản lý trung tâm — "có link test cho các cấp học chưa em, bên chị cần link test Cambridge tiểu học, THCS và IELTS":
+
+```text
+hạng 1  vault/tinh-nang/quick-test.md
+        "Lấy link test cho học sinh thế nào? › Các bước tạo"
+hạng 2  docs/features/quick-test/README.md
+        "Phía trung tâm"
+nháp:   grounded = true, 6 bước đúng thiết kế mới,
+        có phân cấp tiểu học / THCS / IELTS và lưu ý điều kiện
+```
+
+Đúng tiêu chí đặt ra tối qua: câu hỏi thật trúng ghi chú second brain ở hạng nhất. Hôm qua cùng câu hỏi này bot còn kết luận "không đủ căn cứ".
+
+Trong lúc kiểm chứng cũng lộ một lỗi nhỏ mà đáng giá: bước viết lại câu hỏi gọi model, model trả rỗng thì ngoại lệ thoát khỏi nhánh dự phòng và giết cả chu trình trả lời, thay vì lặng lẽ dùng câu hỏi gốc. Sửa cả bốn nhánh dự phòng cùng kiểu. Hệ thống thật thì đường dự phòng cũng phải được kiểm chứng như đường chính.
+
+Buổi chiều bot còn có avatar mới — icon chữ "e" của Examino — và trung tâm nhận file PDF hướng dẫn Quick Test kèm video hướng dẫn. Nhưng phần đáng kể nhất của ngày đến vào buổi tối.
+
+## Ca tối: bot chưa hiểu ranh giới dữ liệu
+
+Chị quản lý nhắn tiếp: chị muốn có một đề test cố định cho từng cấp để đánh giá học sinh khách quan, rồi gửi kèm hai link mẫu của một bên khác, nói muốn có link như vậy.
+
+Bot làm đúng hai việc: xác nhận tiếp nhận đúng một lần, và im lặng trước các tin bổ sung — hai lỗi hôm qua không lặp lại. Nhưng nó phân loại yêu cầu này là **đề xuất tính năng**, đưa vào hàng đợi kỹ thuật và không soạn câu trả lời thực chất. Trong khi đáp án thật là: hệ thống đã hỗ trợ sẵn, bên mình cung cấp mặc định 7 đề theo chuẩn format Cambridge/IELTS, các đề đều có ngân hàng Part để trung tâm tự ghép đề riêng, ví dụ một đề mini Starters. Chị ấy không xin tính năng mới; chị ấy muốn có sẵn đề mà dùng, và cần được hướng dẫn.
+
+Gốc rễ là bot chưa nắm **ranh giới dữ liệu** của đội hỗ trợ:
+
+- **Nội dung giảng dạy** — đề thi, sách, nội dung bài học — là việc trung tâm tự làm trên hệ thống. Bot hướng dẫn cách dùng tính năng, gợi ý ghép từ ngân hàng Part sẵn có. Không tạo hộ, không hứa bổ sung nội dung.
+- **Hệ thống và vận hành** — tài khoản, lớp học, sửa thông tin sai, dọn nội dung thừa hoặc sai — bot hỗ trợ trực tiếp. Việc nhạy cảm như xoá, gộp tài khoản, học phí vẫn cần mình duyệt.
+
+Mình đưa ranh giới này vào prompt phân loại ngay trong tối, kèm ví dụ cụ thể: yêu cầu dạng "muốn có sẵn đề...", "muốn có link test như mẫu này" là **hướng dẫn sử dụng**, không phải đề xuất tính năng; chỉ xếp đề xuất tính năng khi hệ thống thật sự chưa có khả năng đó. Rồi phát lại đúng ca buổi tối để kiểm chứng:
+
+```text
+trước:  type = "feature", escalate = true   (chỉ ack, không soạn trả lời)
+sau:    type = "howto",   escalate = false  (ack rồi soạn trả lời giai đoạn hai)
+```
+
+Và như kiến trúc đã chốt, ca thật sinh ghi chú: hai ghi chú mới vào kho trong tối — "Muốn có sẵn đề test cố định cho từng cấp thì sao?" với phần cách hỏi khác lấy nguyên văn câu chị ấy nhắn, và "Việc gì bot hỗ trợ trực tiếp, việc gì trung tâm tự làm?" ghi lại ranh giới vừa chốt. Mình duyệt, kích hoạt, kho giờ có ba ghi chú đã duyệt. Bot càng phục vụ càng khôn, đúng nghĩa đen: mỗi ca khó thành một ghi chú, mỗi ghi chú làm ca sau dễ hơn.
+
+Nhìn lại, hôm nay bot không học thêm thuật toán nào mới. Nó học dữ liệu tốt hơn và ranh giới rõ hơn — và chất lượng nhảy vọt hơn mọi lần chỉnh tham số. Đó là một hành trình và thói quen làm mỗi bước nhỏ hằng ngày, mình tin là sẽ tích luỹ đủ chất lượng cho project cuối cùng.

@@ -1,0 +1,72 @@
+---
+title: "Day 8: Teaching the bot from real cases — the second brain joins retrieval, and a data boundary"
+description: "Today the second-brain vault was wired into the bot's retrieval: only approved notes are readable, and yesterday's customer question now hits rank one. In the evening another real case showed the bot did not understand the data boundary — teaching content is the center's own work, the bot only guides — and I taught it the same night."
+date: "2026-12-11"
+tags: ["ai-engineer", "learning-in-public", "examino", "agents", "rag"]
+published: true
+featured: false
+---
+
+The second-brain architecture was settled last night; today it was wired into the real bot. The day's focus stayed the same: improving the bot's quality from the cases it actually meets.
+
+## Wiring the second brain into retrieval
+
+Three decisions when connecting the notes vault to stage-two retrieval:
+
+First, **only approved notes enter retrieval, and that gate lives in code**. Every note carries a status field in its frontmatter; the bot reads only notes marked approved. A draft sitting in the vault cannot leak into an answer:
+
+```python
+def vault_chunks():
+    chunks = []
+    for path in vault_note_paths():
+        meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        if meta.get("trang-thai") != "da-duyet":
+            continue  # not approved yet: the bot must not read it
+        chunks.extend(split_note(path, meta, body))
+    return chunks
+```
+
+The same lesson as yesterday: important rules are held by code; prompts only advise.
+
+Second, **second-brain notes outrank product documentation**. When semantic and keyword results are fused, vault chunks get a 1.5 weight. Developer docs remain the fallback layer for deep detail, but the user-viewpoint answer must win.
+
+Third, **the vault updates itself**: before each answer cycle, the mini PC pulls the latest notes repo; when the vault changes, the semantic index rebuilds in the background. I approve a note, push it, and the bot uses the new version without a restart.
+
+Verification used yesterday's case itself. The Quick Test seed note was rewritten to the new design I had just shipped in the product, approved, and activated. Re-running the center manager's original question — "do you have test links for each level yet, we need Cambridge test links for primary, secondary, and IELTS":
+
+```text
+rank 1  vault/tinh-nang/quick-test.md
+        "How do I get a test link for students? › Creation steps"
+rank 2  docs/features/quick-test/README.md
+        "Center side"
+draft:  grounded = true, 6 steps matching the new design,
+        level mapping for primary / secondary / IELTS, with caveats
+```
+
+Exactly the criterion set last night: the real question hits the second-brain note at rank one. Yesterday, the same question made the bot conclude "not enough basis".
+
+Verification also surfaced a small but valuable bug: the query-rewrite step calls a model, and when the model returned empty, the exception escaped the fallback branch and killed the whole answer cycle instead of quietly using the raw question. All four fallback branches of that shape were fixed. In a real system, fallback paths need verification just like the main path.
+
+In the afternoon the bot also got a new avatar — Examino's "e" icon — and the center received the Quick Test PDF guide plus tutorial video. But the most substantial part of the day came in the evening.
+
+## The evening case: the bot did not know the data boundary
+
+The manager messaged again: she wants one fixed test per level to assess students objectively, then sent two sample links from another provider, saying she wants links like those.
+
+The bot did two things right: it acknowledged exactly once, and stayed silent on the follow-up messages — yesterday's bugs did not repeat. But it classified the request as a **feature proposal**, queued it for engineering, and drafted no substantive answer. The real answer was: the system already supports this, we provide 7 default exams in standard Cambridge/IELTS format, and each has a Part bank so the center can assemble its own exams, for example a mini Starters test. She was not asking for a new feature; she wanted ready-made tests to use, and needed guidance.
+
+The root cause: the bot did not grasp the support team's **data boundary**:
+
+- **Teaching content** — exams, books, lesson content — is the center's own work on the system. The bot guides them through the features and suggests assembling from the existing Part banks. It does not create content for them and does not promise more content.
+- **System and operations** — accounts, classes, fixing wrong information, cleaning up redundant or wrong content — the bot supports directly. Sensitive work like deletion, account merging, and tuition still needs my approval.
+
+I put this boundary into the classification prompt the same night, with concrete examples: requests like "we want ready-made tests..." or "we want test links like this sample" are **how-to guidance**, not feature proposals; something is a feature proposal only when the system truly lacks that capability. Then I replayed the evening case to verify:
+
+```text
+before:  type = "feature", escalate = true   (ack only, no answer drafted)
+after:   type = "howto",   escalate = false  (ack, then stage-two answer)
+```
+
+And as the architecture intended, a real case produced notes: two new notes entered the vault that night — "What if we want ready-made fixed tests per level?", with its alternative-phrasings section quoting her exact words, and "What does the bot support directly, and what does the center do itself?", recording the boundary just settled. I approved and activated them; the vault now holds three approved notes. The bot literally gets smarter the more it serves: every hard case becomes a note, and every note makes the next case easier.
+
+Looking back, the bot learned no new algorithm today. It learned better data and a clearer boundary — and quality jumped more than any parameter tuning ever did. It is a journey and a habit of small steps every day, and I believe that will accumulate enough quality for the final project.
